@@ -138,9 +138,16 @@ README는 사람을 위한 프로젝트 소개와 실행 안내다. 작업 규�
 - 커밋 전에 gitleaks 검사를 통과시킨다. 탐지 결과를 무시하거나 allowlist에 추가하려면
   담당자 승인을 받는다.
 - frontend에 DB 접속정보를 넣거나 브라우저에서 PostgreSQL에 직접 접속하지 않는다.
-- Coolify는 앱 환경 파일을 모든 Compose 서비스에 붙인다. backend 전용 비밀 키마다
-  frontend `environment`에 비어 있지 않은 invalid sentinel을 둔다. `null`은 실제 값을
+- Coolify는 앱 환경 파일을 모든 Compose 서비스에 붙인다. 프로비저너는 `DATABASE_URL`·
+  `APP_BASE_URL`·`APP_ENV`·`ALLOWED_LOGIN_IDS`를 뺀 compose `environment`의 **모든 키를
+  비밀(custom secret)로 본다.** 모델 이름·외부 주소·관리자 아이디처럼 비밀이 아닌 값도 같다.
+  그런 키마다 frontend `environment`에 같은 이름으로 비어 있지 않은 invalid sentinel
+  `"__NOT_AVAILABLE_IN_FRONTEND__"`를 둔다. 하나라도 빠지면 배포가 거부된다
+  (`backend/tests/test_deployment_contract.py`가 같은 규칙을 검사한다). `null`은 실제 값을
   상속하고 빈 문자열은 Coolify가 저장값으로 치환하므로 비밀 차단에 사용하지 않는다.
+- 새 환경변수 키를 추가하면 그 키가 처음 배포될 때 관리자가 Coolify에 값을 넣고 승인해야
+  배포가 진행된다. 비밀이 아닌 설정(모델 이름, 공개 주소 등)은 코드 상수나 저장소의 설정
+  파일에 두고, 환경변수는 비밀값에만 쓴다.
 - 신규 자동 배포 앱은 기본 공개이며 회사 공용 HTTP Basic Auth가 없다. 개인정보나
   업무상 민감정보를 다루기 전에 앱 자체 인증·인가를 구현하고 API에서 권한을 검사한다.
 - 프록시 뒤의 `request.client`나 `X-Forwarded-For`를 사용자 신원·권한의 근거로 쓰지

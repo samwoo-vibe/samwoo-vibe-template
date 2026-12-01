@@ -111,6 +111,77 @@ def test_compose_fails_closed_and_hides_database_from_frontend() -> None:
     assert "${DATABASE_URL:?" not in compose and "${APP_BASE_URL:?" not in compose
 
 
+FRONTEND_SENTINEL = "__NOT_AVAILABLE_IN_FRONTEND__"
+# The provisioner (app/manifest.py) treats every other environment key as a custom secret.
+PROVISIONER_STANDARD_KEYS = {"DATABASE_URL", "APP_BASE_URL", "APP_ENV", "ALLOWED_LOGIN_IDS"}
+
+
+def compose_environments(compose: str) -> dict[str, dict[str, str]]:
+    """`environment` mappings per service, for this repository's two-space compose layout."""
+    environments: dict[str, dict[str, str]] = {}
+    in_services = False
+    service = None
+    in_environment = False
+    for line in compose.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if indent == 0:
+            in_services = stripped == "services:"
+            service, in_environment = None, False
+        elif in_services and indent == 2 and stripped.endswith(":"):
+            service, in_environment = stripped[:-1], False
+            environments[service] = {}
+        elif service and indent == 4:
+            in_environment = stripped == "environment:"
+        elif service and in_environment and indent == 6 and ":" in stripped:
+            key, value = stripped.split(":", 1)
+            environments[service][key.strip()] = value.strip().strip('"')
+    return environments
+
+
+def custom_secret_violations(compose: str) -> list[str]:
+    """What the provisioner would reject: an unmasked custom key in frontend or a non-runtime form in backend."""
+    environments = compose_environments(compose)
+    custom = {key for env in environments.values() for key in env} - PROVISIONER_STANDARD_KEYS
+    problems = []
+    for key in sorted(custom):
+        if environments.get("frontend", {}).get(key) != FRONTEND_SENTINEL:
+            problems.append(f'frontend must set {key}: "{FRONTEND_SENTINEL}"')
+        backend_value = environments.get("backend", {}).get(key)
+        if backend_value is not None and not (
+            backend_value == f"${{{key}:-}}" or backend_value.startswith(f"${{{key}:?")
+        ):
+            problems.append(f"backend must read {key} as ${{{key}:-}}")
+    return problems
+
+
+def test_every_custom_environment_key_is_masked_in_frontend() -> None:
+    assert custom_secret_violations(read("compose.yaml")) == []
+
+
+def test_custom_key_check_catches_unmasked_non_secret_settings() -> None:
+    compose = """services:
+  frontend:
+    environment:
+      DATABASE_URL: "__NOT_AVAILABLE_IN_FRONTEND__"
+      AI_API_KEY: "__NOT_AVAILABLE_IN_FRONTEND__"
+      APP_BASE_URL: ${APP_BASE_URL:-}
+  backend:
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-}
+      APP_BASE_URL: ${APP_BASE_URL:-}
+      APP_ENV: ${APP_ENV:-dev}
+      AI_API_KEY: ${AI_API_KEY:-}
+      AI_MODEL: ${AI_MODEL:-gpt-small}
+"""
+    assert custom_secret_violations(compose) == [
+        'frontend must set AI_MODEL: "__NOT_AVAILABLE_IN_FRONTEND__"',
+        "backend must read AI_MODEL as ${AI_MODEL:-}",
+    ]
+
+
 def test_frontend_uses_a_supported_unprivileged_nginx_release() -> None:
     dockerfile = read("frontend/Dockerfile")
     manifest = read("samwoo-service.yaml")
