@@ -94,7 +94,7 @@ README는 사람을 위한 프로젝트 소개와 실행 안내다. 작업 규�
   허용한다. `X-Frame-Options`를 다시 넣지 않는다. Nginx의 모든 응답과 오류에도 이 CSP와
   기존 보안·캐시 헤더가 적용되도록 유지하고, `location`의 `add_header`로 상속을 끊지 않는다.
   이 설정은 화면을 띄울 뿐이며, 메신저 안에서 로그인이 유지되려면 세션 쿠키도
-  「기본 로그인 인증」 규칙을 따라야 한다.
+  「기본 로그인 인증」 규칙을 따라야 한다. 파일 내려받기는 아래 「파일 내려받기」 규칙을 따른다.
 - 설정이 없을 때 조용히 다른 저장소로 넘어가는 코드를 만들지 않는다(R4-4).
   `DATABASE_URL`·`APP_BASE_URL`·custom secret은 값이 없거나 비어 있으면 기동할 때 즉시
   실패해야 한다. Coolify 4.5는 빌드 단계에서 빌드 시점 변수만으로 compose 전체를 해석하므로
@@ -235,6 +235,28 @@ README는 사람을 위한 프로젝트 소개와 실행 안내다. 작업 규�
   화면과 API를 사용할 수 없어야 한다. frontend 표시만 숨기지 말고 backend의 모든 보호
   API에서 session 또는 token을 검증한다.
 
+## 파일 내려받기
+
+- 회사 메신저 PC 앱은 도구 창(다른 사이트 iframe) 안에서 시작된 내려받기를 취소하고 같은 주소를
+  메신저 창에서 다시 받는다. 그래서 일반 Chrome·Edge에서는 되는 아래 두 방식이 그 앱에서만
+  실패한다.
+  - 클릭 직후 해제한 `blob:` 주소: 다시 받을 때 blob이 이미 없다.
+  - 로그인이 필요한 파일 주소로 직접 이동: 다시 받는 요청은 iframe 밖에서 나가 세션 쿠키
+    (`Partitioned`)가 실리지 않으므로 401이 된다.
+- **파일 내려받기는 모두 `frontend/src/download.ts`를 거친다.** 서버 파일은
+  `downloadFile(url, 기본파일명)`, 브라우저에서 만든 파일(엑셀·CSV 등)은 `saveBlob(blob, 파일명)`을
+  쓴다. 같은 기능을 새로 만들지 않는다.
+- blob 주소를 `click()` 직후에 해제(`URL.revokeObjectURL`)하지 않는다. `saveBlob`이 5분 뒤에 해제한다.
+- 로그인이 필요한 파일을 `<a href>`·`download` 속성·`window.location`·`window.open`·form
+  `action`/`target`으로 브라우저가 직접 열게 해서 내려받지 않는다.
+- `backend/tests/test_deployment_contract.py`가 `download.ts` 밖의 `<a download>`와 `/api/`
+  주소로의 직접 링크·이동을 찾아 실패시킨다. 검사를 피하려고 주소를 변수로 돌려 쓰지 않는다.
+- backend 파일 응답은 `Content-Disposition: attachment`에 UTF-8 `filename*`를 쓴다
+  (`attachment; filename*=UTF-8''<quote(파일명, safe="")>`). `FileResponse(path, filename=파일명)`은
+  한글 이름이면 이미 이렇게 보낸다. `filename="..."`에 한글을 그대로 넣지 않는다.
+- 받는 동안 버튼을 비활성화하고 진행 중임을 표시한다. 실패하면 `DownloadError`의 `status`로
+  문구를 고른다(401·403이면 "로그인이 필요합니다").
+
 ## 작업 및 검증
 
 - 시작 전 이 문서와 `compose.yaml`, 관련 코드를 읽고 기존 구조를 우선한다.
@@ -261,6 +283,10 @@ Pop-Location
   브라우저와 허용된 메신저 삽입 환경에서 앱 자체 Origin의 로그인 제출이 출처 검사에
   차단되지 않는지 확인하고, 다른 Origin은 계속 거부되는지 검증한다. 메신저 도구 창 안에서
   로그인한 뒤 새로고침하거나 다른 화면으로 이동해도 로그인이 유지되는지도 확인한다.
+- 파일 내려받기를 만들거나 바꾸면 일반 브라우저에서 받아지는 것만으로 완료 처리하지 않는다.
+  회사 메신저 PC 앱의 도구 창에서 로그인한 상태로 실제로 받아 열어 본다. 그럴 수 없으면 모든
+  내려받기가 `frontend/src/download.ts`를 거치고 로그인이 필요한 파일로의 직접 링크·이동과
+  클릭 직후 blob 해제가 없는지 확인한 뒤, 메신저 PC 앱 확인은 미검증으로 보고한다.
 - 실패한 검증을 숨기지 말고 원인과 미검증 항목을 보고한다.
 - 관련 없는 파일을 정리하거나 사용자의 변경을 덮어쓰지 않는다.
 
@@ -329,6 +355,9 @@ uv run --frozen --project backend python scripts/export_handoff.py --project-nam
 - 로그인이 있다면 세션 쿠키가 `backend/app/web_session.py`로 발급·삭제되고, 운영(HTTPS)
   `HttpOnly; Secure; SameSite=None; Partitioned` 속성, 로그아웃 때 쿠키 2개(분할·비분할) 만료,
   앱 자신 외 출처(메신저 포함)의 로그인·로그아웃·쓰기 요청 거절을 확인하는 테스트가 통과함
+- 파일 내려받기가 있다면 모두 `frontend/src/download.ts`(`downloadFile`·`saveBlob`)를 거치고,
+  로그인이 필요한 파일로의 직접 링크·이동과 클릭 직후 blob 해제가 없으며, backend 파일 응답이
+  `Content-Disposition: attachment`와 UTF-8 `filename*`를 보내고, 내려받기 검사 테스트가 통과함
 - 별도 디자인 요구가 없다면 SAMWOO UI Standard의 토큰·브랜드 자산·공통 컴포넌트와
   접근성·반응형 기준이 적용되고, 갤러리용 예시 콘텐츠는 남아 있지 않음
 - 사용자가 다른 디자인이나 기존 UI 유지를 명시했다면 SAMWOO UI Standard를 강제로

@@ -1,5 +1,6 @@
 import importlib.util
 import os
+import re
 import shlex
 from pathlib import Path
 
@@ -316,6 +317,89 @@ def test_messenger_iframe_login_contract_is_documented_and_wired() -> None:
     assert (
         "app.add_middleware(SameOriginWriteMiddleware, app_origin=app.state.app_base_url)" in main
     )
+
+
+DOWNLOAD_HELPER = "frontend/src/download.ts"
+# 회사 메신저 PC 앱은 도구 창 안의 내려받기를 같은 주소로 다시 받는다. 직접 만든 `<a download>`
+# (클릭 직후 blob 해제가 섞이기 쉽다)와 로그인이 필요한 `/api/` 파일로의 직접 이동은 그 앱에서만
+# 실패하므로 download.ts 밖에서는 쓰지 않는다(AGENTS.md 「파일 내려받기」).
+DOWNLOAD_VIOLATION_PATTERNS = {
+    "직접 만든 <a download>": re.compile(
+        r"\.download\s*=(?!=)|setAttribute\(\s*[\"']download[\"']|<a\b[^>]*?\sdownload\b"
+    ),
+    "/api/ 파일로 직접 이동": re.compile(
+        r"\b(?:href|action)\s*=\s*\{?\s*[`\"']/api/"
+        r"|window\.open\(\s*[`\"']/api/"
+        r"|\blocation(?:\.href)?\s*=(?!=)\s*[`\"']/api/"
+        r"|\blocation\.(?:assign|replace)\(\s*[`\"']/api/"
+    ),
+}
+
+
+def download_violations(source: str) -> list[str]:
+    problems = []
+    for label, pattern in DOWNLOAD_VIOLATION_PATTERNS.items():
+        for match in pattern.finditer(source):
+            line = source.count("\n", 0, match.start()) + 1
+            problems.append(f"{line}행 {label}")
+    return problems
+
+
+def test_frontend_downloads_go_through_download_helper() -> None:
+    helper = read(DOWNLOAD_HELPER)
+    assert "export async function downloadFile(" in helper
+    assert "export function saveBlob(" in helper
+    assert "export const OBJECT_URL_REVOKE_DELAY_MS = 5 * 60 * 1000;" in helper
+    assert 'credentials: "include"' in helper
+
+    problems = []
+    for path in sorted((ROOT / "frontend/src").rglob("*")):
+        relative = path.relative_to(ROOT).as_posix()
+        if path.suffix in {".ts", ".tsx", ".js", ".jsx"} and relative != DOWNLOAD_HELPER:
+            source = path.read_text(encoding="utf-8")
+            problems += [f"{relative} {problem}" for problem in download_violations(source)]
+    assert problems == [], "파일 내려받기는 frontend/src/download.ts의 downloadFile·saveBlob을 쓴다"
+
+
+def test_download_check_catches_direct_links_and_hand_rolled_blobs() -> None:
+    source = """
+const a = document.createElement("a");
+a.href = URL.createObjectURL(blob);
+a.download = name;
+a.click();
+URL.revokeObjectURL(a.href);
+link.setAttribute('download', name);
+<a className="button" href={url} download>받기</a>
+<a href="/api/reports/1/export">엑셀</a>
+<a href={`/api/reports/${id}/export`}>엑셀</a>
+window.location.href = `/api/export?month=${month}`;
+window.open("/api/export");
+<form action="/api/export" method="post" target="_blank">
+if (link.download === name) {}
+<img src={previewUrl} /> URL.revokeObjectURL(previewUrl);
+"""
+    assert download_violations(source) == [
+        "4행 직접 만든 <a download>",
+        "7행 직접 만든 <a download>",
+        "8행 직접 만든 <a download>",
+        "9행 /api/ 파일로 직접 이동",
+        "10행 /api/ 파일로 직접 이동",
+        "11행 /api/ 파일로 직접 이동",
+        "12행 /api/ 파일로 직접 이동",
+        "13행 /api/ 파일로 직접 이동",
+    ]
+
+
+def test_download_rule_is_documented() -> None:
+    agents = read("AGENTS.md")
+
+    assert "## 파일 내려받기" in agents
+    assert "**파일 내려받기는 모두 `frontend/src/download.ts`를 거친다.**" in agents
+    assert "`downloadFile(url, 기본파일명)`" in agents
+    assert "`saveBlob(blob, 파일명)`" in agents
+    assert "`click()` 직후에 해제(`URL.revokeObjectURL`)하지 않는다" in agents
+    assert "`Content-Disposition: attachment`에 UTF-8 `filename*`" in agents
+    assert "회사 메신저 PC 앱의 도구 창에서 로그인한 상태로 실제로 받아 열어 본다" in agents
 
 
 def test_postgresql_pool_fits_the_provisioned_role_limit() -> None:
